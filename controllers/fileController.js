@@ -94,6 +94,11 @@ const downloadFile = async (req, res) => {
   }
 
   if (info.type === 's3') {
+    // When called from browser fetch() with ?mode=json, return the URL cleanly so
+    // the browser can trigger a direct S3 download without fetch() CORS issues.
+    if (req.query.mode === 'json') {
+      return res.json({ url: info.url });
+    }
     // Pre-signed URL: redirect browser directly to S3/LocalStack for 5 minutes
     return res.redirect(info.url);
   }
