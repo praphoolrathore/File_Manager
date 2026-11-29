@@ -6,13 +6,10 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "jest --runInBand --detectOpenHandles",
-    "setup:localstack": "node scripts/setup-localstack.js"
+    "test": "jest --runInBand --detectOpenHandles"
   },
   "license": "ISC",
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1179.0",
-    "@aws-sdk/s3-request-presigner": "^3.1179.0",
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^18.0.10",

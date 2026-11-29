@@ -303,7 +303,7 @@ function renderTable(files) {
       btn.textContent = 'Downloading...';
 
       try {
-        const downloadRes = await fetch(`/api/files/${file.id}/download?mode=json`, {
+        const downloadRes = await fetch(`/api/files/${file.id}/download`, {
           headers: {
             Authorization: `Bearer ${token}`,
           },
@@ -320,28 +320,15 @@ function renderTable(files) {
           throw new Error(errData?.message || `Download failed (HTTP ${downloadRes.status})`);
         }
 
-        const contentType = downloadRes.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          // S3 mode: direct download using temporary pre-signed URL
-          const { url } = await downloadRes.json();
-          const anchor = document.createElement('a');
-          anchor.href = url;
-          anchor.download = file.display_name || file.original_name;
-          document.body.appendChild(anchor);
-          anchor.click();
-          anchor.remove();
-        } else {
-          // Local disk mode: download binary blob stream
-          const blob = await downloadRes.blob();
-          const blobUrl = URL.createObjectURL(blob);
-          const anchor = document.createElement('a');
-          anchor.href = blobUrl;
-          anchor.download = file.display_name || file.original_name;
-          document.body.appendChild(anchor);
-          anchor.click();
-          anchor.remove();
-          URL.revokeObjectURL(blobUrl);
-        }
+        const blob = await downloadRes.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = blobUrl;
+        anchor.download = file.display_name || file.original_name;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(blobUrl);
       } catch (err) {
         showGlobalAlert(`Download failed: ${err.message}`, 'error');
       } finally {
