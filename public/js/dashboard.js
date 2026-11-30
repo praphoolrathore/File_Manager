@@ -4,13 +4,25 @@
  * and deleting files without any separate api.js client.
  */
 
-// 1. Session Guard: Validate login state immediately
+// 1. Session Guard: Validate login state immediately (and on browser Back/BFCache restore)
+function ensureAuthenticated() {
+  const currentToken = localStorage.getItem('token');
+  const currentUser = localStorage.getItem('user');
+  if (!currentToken || !currentUser) {
+    document.documentElement.style.display = 'none';
+    window.location.replace('/login');
+    return false;
+  }
+  return true;
+}
+
+ensureAuthenticated();
+window.addEventListener('pageshow', () => {
+  ensureAuthenticated();
+});
+
 const token = localStorage.getItem('token');
 const user = JSON.parse(localStorage.getItem('user') || 'null');
-
-if (!token || !user) {
-  window.location.href = '/login';
-}
 
 // 2. DOM Elements
 const usernameDisplay = document.getElementById('username-display');
@@ -86,7 +98,7 @@ logoutBtn.addEventListener('click', async () => {
   } finally {
     localStorage.removeItem('token');
     localStorage.removeItem('user');
-    window.location.href = '/login';
+    window.location.replace('/login');
   }
 });
 
@@ -132,7 +144,7 @@ function showGlobalAlert(message, type = 'error', durationMs = 4000) {
 function handleUnauthorized() {
   localStorage.removeItem('token');
   localStorage.removeItem('user');
-  window.location.href = '/login';
+  window.location.replace('/login');
 }
 
 /* ==========================================================================
@@ -578,5 +590,7 @@ async function executeDelete(file) {
   }
 }
 
-// 3. Initial Load: Fetch user files
-loadFiles();
+// 3. Initial Load: Fetch user files only when authenticated
+if (token && user) {
+  loadFiles();
+}

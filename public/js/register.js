@@ -5,7 +5,7 @@
 
 // If already logged in, redirect to dashboard immediately
 if (localStorage.getItem('token') && localStorage.getItem('user')) {
-  window.location.href = '/dashboard';
+  window.location.replace('/dashboard');
 }
 
 const registerForm = document.getElementById('register-form');
@@ -81,7 +81,7 @@ registerForm.addEventListener('submit', async (e) => {
     localStorage.setItem('user', JSON.stringify(data.user));
 
     // Redirect to dashboard page
-    window.location.href = '/dashboard';
+    window.location.replace('/dashboard');
   } catch (err) {
     registerError.textContent = err.message;
     registerError.classList.remove('hidden');
