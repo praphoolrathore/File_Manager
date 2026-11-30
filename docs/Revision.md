@@ -15,6 +15,7 @@
 | [Q5](#q5-journey-of-a-request-from-client-till-it-reaches-api-server-and-returns-a-response) | Journey of a request from client till it reaches API (server) and returns a response to client | `public/js/dashboard.js`, `server.js`, `routes/fileRoutes.js`, `middleware/authMiddleware.js`, `controllers/fileController.js`, `models/file.js` |
 | [Q6](#q6-why-is-the-search-debounced-and-where-is-the-logic-written) | Why is the search debounced, and where is the logic written? | `public/js/dashboard.js`, `views/dashboard.html`, `controllers/fileController.js`, `models/file.js` |
 | [Q7](#q7-jest--supertest--how-testing-is-implemented-and-its-complete-flow) | How Jest & Supertest are implemented to test the complete Upload API (`POST /api/files`), and its complete flow | `package.json`, `server.js`, `tests/auth.test.js`, `routes/fileRoutes.js`, `controllers/fileController.js`, `config/db.js` |
+| [Q8](#q8-why-do-we-have-authmiddleware-on-the-logout-route-routesauthroutesjs14) | Why do we have `authMiddleware` on the `/logout` route (`routes/authRoutes.js:14`)? | `routes/authRoutes.js`, `middleware/authMiddleware.js`, `controllers/authController.js`, `models/revokedToken.js` |
 
 ---
 
@@ -749,6 +750,50 @@ flowchart TD
    Because tests hit the real `uploads/` folder and real `data/app.db`, `trackUploadedFile()` records every created file's relative path so `afterAll()` deletes the physical files from disk (`fs.unlinkSync`), and `DELETE FROM users WHERE id = ?` uses SQLite's `ON DELETE CASCADE` (`config/db.js:35`) to clean up all `files` rows automatically.
 3. **Why In-Memory `Buffer.from(...)` Is Better Than Committing Fixture Files:**
    Using `Buffer.from(...)` and `Buffer.alloc(5MB + 1)` with `.attach()` creates test payloads dynamically in RAM — keeping the git repository clean with zero dummy binary files.
+
+---
+
+# Q8: Why do we have `authMiddleware` on the `/logout` route (`routes/authRoutes.js:14`)?
+
+In `routes/authRoutes.js`:
+```javascript
+router.post('/register', register);
+router.post('/login', authLimiter, login);
+router.post('/logout', authMiddleware, logout); // ← line 14
+```
+
+Notice `/register` and `/login` are **public** (no `authMiddleware`), whereas `/logout` **requires `authMiddleware`**. There are **3 specific reasons** for this:
+
+## 8.1 Flow Diagram
+
+```mermaid
+flowchart LR
+    Req["POST /api/auth/logout<br/>Authorization: Bearer <token>"] --> MW["authMiddleware<br/>(middleware/authMiddleware.js)"]
+    MW -- "No header / fake / expired / already revoked" --> Stop["401 Unauthorized<br/>(Stops! DB never touched)"]
+    MW -- "Valid HS256 JWT" --> Attach["Sets req.user, req.token, req.tokenExp<br/>Calls next()"]
+    Attach --> Ctrl["logout() (authController.js:88-92)<br/>RevokedToken.revoke(req.token, expiresAt)"]
+    Ctrl --> Res["200 { message: 'Logged out successfully' }"]
+```
+
+## 8.2 Three Reasons Explained
+
+1. **`logout()` depends on `req.token` and `req.tokenExp` set by `authMiddleware`:**
+   Look at `controllers/authController.js:88-92`:
+   ```javascript
+   const logout = (req, res) => {
+     const expiresAt = req.tokenExp || Math.floor(Date.now() / 1000) + 86400;
+     RevokedToken.revoke(req.token, expiresAt);
+     res.json({ message: 'Logged out successfully' });
+   };
+   ```
+   `authMiddleware` (`middleware/authMiddleware.js:29-31`) already parses `Authorization: Bearer <token>`, verifies the signature, and attaches `req.token` and `req.tokenExp = decoded.exp`. Without `authMiddleware`, `req.token` would be `undefined`!
+
+2. **Protects `revoked_tokens` DB table from spam / fake data:**
+   `RevokedToken.revoke(...)` writes rows into SQLite (`data/app.db`). Putting `authMiddleware` first guarantees that **only real, validly signed, unexpired JWTs** ever enter `revoked_tokens`. Without it, an unauthenticated attacker could spam `/api/auth/logout` with random garbage strings (`Bearer junk123`) and bloat the database.
+
+3. **Access Control Logic:**
+   * `/register` & `/login` **issue** a new token — the user doesn't have one yet, so they cannot pass `authMiddleware`.
+   * `/logout` **revokes** an active token — only an authenticated user holding a currently valid, unrevoked JWT can log out (`401` if not logged in or already logged out).
 
 ---
 
