@@ -13,6 +13,7 @@
 | [Q3](#q3-if-we-are-not-giving-cookies-how-is-the-request-getting-validated) | If we are not giving cookies, how is the request getting validated? | `public/js/login.js`, `public/js/dashboard.js`, `middleware/authMiddleware.js`, `routes/authRoutes.js` |
 | [Q4](#q4-what-is-bcrypt-and-what-is-salting-and-rounds-of-salting) | What is bcrypt, what is salting, and what are rounds of salting? | `controllers/authController.js`, `models/user.js` |
 | [Q5](#q5-journey-of-a-request-from-client-till-it-reaches-api-server-and-returns-a-response) | Journey of a request from client till it reaches API (server) and returns a response to client | `public/js/dashboard.js`, `server.js`, `routes/fileRoutes.js`, `middleware/authMiddleware.js`, `controllers/fileController.js`, `models/file.js` |
+| [Q6](#q6-why-is-the-search-debounced-and-where-is-the-logic-written) | Why is the search debounced, and where is the logic written? | `public/js/dashboard.js`, `views/dashboard.html`, `controllers/fileController.js`, `models/file.js` |
 
 ---
 
@@ -520,6 +521,119 @@ Express walks middleware sequentially in exact registration order:
 ### Stage 10: Back on the Client (`public/js/dashboard.js`)
 * `await fetch(...)` resolves with the HTTP response.
 * Frontend checks `res.status === 401` (auto-redirects to `/login` via `handleUnauthorized()`), parses `await res.json()`, shows success alert, and re-fetches / re-renders the file table (`renderTable()`).
+
+---
+
+# Q6: Why is the search debounced, and where is the logic written?
+
+## 6.1 Exact Location in the Codebase
+
+The debounce logic lives on the **frontend** in **`public/js/dashboard.js` (lines `269–274`)**:
+
+```javascript
+// public/js/dashboard.js (lines 269–277)
+
+// Re-load files whenever any filter control changes
+let searchDebounceTimer = null;
+filterSearch.addEventListener('input', () => {
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(loadFiles, 350); // debounce: wait 350ms after typing
+});
+filterType.addEventListener('change', loadFiles);
+filterSort.addEventListener('change', loadFiles);
+filterOrder.addEventListener('change', loadFiles);
+```
+
+And here are the other places connected to it:
+* **HTML Input Element:** `views/dashboard.html:82-88` (`<input type="search" id="filter-search" ... />`)
+* **DOM Reference:** `public/js/dashboard.js:46` (`const filterSearch = document.getElementById('filter-search');`)
+* **Query Builder & Fetch Call:** `public/js/dashboard.js:214-265` (`loadFiles()` reads `filterSearch.value.trim()`, attaches `?search=...` via `URLSearchParams`, and calls `fetch('/api/files?...')`)
+* **Backend Receiver:** `controllers/fileController.js:76-80` (`listFiles` reads `req.query.search`) → `models/file.js:60-64` (`LIKE '%...%'` SQL query)
+
+> Notice that `filterType`, `filterSort`, and `filterOrder` (`lines 275–277`) do **NOT** use debounce — they call `loadFiles` immediately on `'change'` because picking an option from a `<select>` dropdown happens once, whereas typing in `<input id="filter-search">` fires the `'input'` event on **every single keystroke**.
+
+---
+
+## 6.2 What Does "Debouncing" Mean?
+
+**Debouncing** is a technique where a function waits for a pause in events before running. Every time a new event happens before the delay finishes, the previous timer is **cancelled and restarted**.
+
+**Simple Analogy (Elevator Door):**
+Imagine holding an elevator door open as people walk in. Every time someone steps in, the 3-second closing timer resets to 0. The elevator only closes and moves **3 seconds after the LAST person enters** — not after the first person!
+
+---
+
+## 6.3 Why Do We Debounce Search? (3 Huge Reasons)
+
+Suppose a user wants to search for the word **`"photo"`** (5 letters):
+
+### ❌ Without Debouncing
+Every keystroke triggers an immediate API call + database query:
+1. Type `p` → `GET /api/files?search=p` (DB scans + network request #1)
+2. Type `h` → `GET /api/files?search=ph` (DB scans + network request #2)
+3. Type `o` → `GET /api/files?search=pho` (DB scans + network request #3)
+4. Type `t` → `GET /api/files?search=phot` (DB scans + network request #4)
+5. Type `o` → `GET /api/files?search=photo` (DB scans + network request #5)
+
+**3 problems caused without debounce:**
+1. **Wasted Server & DB Load:** 5 API requests and 5 SQL `LIKE` queries were fired when the user only cared about the 5th one (`"photo"`). Multiply by 1,000 users = server overload.
+2. **UI Flicker & Loading Spinners:** `loadFiles()` hides the table (`fileTableWrap.classList.add('hidden')`) and shows `"Loading files..."` on every call — the table would flash 5 times while typing one word.
+3. **Race Condition (Out-of-Order Responses!):** If request #2 (`?search=ph`, returning 50 rows) happens to finish slower over the network than request #5 (`?search=photo`, returning 2 rows), then #2 arrives *last* and overwrites the table with wrong results!
+
+### ✅ With 350 ms Debounce
+The user types `p-h-o-t-o` at normal typing speed (~100 ms between letters). Because no pause exceeds **350 ms**, timers 1–4 are cancelled before they ever run. After the final `'o'`, the user pauses 350 ms → **only 1 API request fires**: `GET /api/files?search=photo`!
+
+---
+
+## 6.4 Flowchart & Keystroke Timeline
+
+```mermaid
+flowchart TD
+    K["User presses a key in #filter-search<br/>('input' event fires)"] --> C["clearTimeout(searchDebounceTimer)<br/>Cancel any previous pending timer"]
+    C --> S["searchDebounceTimer = setTimeout(loadFiles, 350)<br/>Start a fresh 350ms countdown"]
+    S --> Q{"Does user type another key<br/>within 350ms?"}
+    Q -- "YES (e.g. typed 'h' after 120ms)" --> K
+    Q -- "NO (350ms silence reached!)" --> Run["Timer fires → calls loadFiles()"]
+    Run --> Build["URLSearchParams builds:<br/>/api/files?search=photo"]
+    Build --> API["fetch() → GET /api/files?search=photo<br/>→ listFiles() → File.findByUserFiltered()"]
+    API --> UI["renderTable(files) updates UI once!"]
+```
+
+### Timeline View (Typing `"photo"`)
+```text
+Time (ms)   User Action   What dashboard.js:270-274 Does
+───────────────────────────────────────────────────────────────────────
+  0 ms      Types 'p'     clearTimeout(null) → sets Timer #1 (due 350ms)
+100 ms      Types 'h'     clearTimeout(Timer #1 ❌) → sets Timer #2 (due 450ms)
+210 ms      Types 'o'     clearTimeout(Timer #2 ❌) → sets Timer #3 (due 560ms)
+300 ms      Types 't'     clearTimeout(Timer #3 ❌) → sets Timer #4 (due 650ms)
+390 ms      Types 'o'     clearTimeout(Timer #4 ❌) → sets Timer #5 (due 740ms)
+  ...       (user pauses)
+740 ms      (350ms idle)  Timer #5 FIRES ✅ → loadFiles() sends 1 GET request!
+```
+
+---
+
+## 6.5 Line-by-Line Code Explanation
+
+1. **`let searchDebounceTimer = null;` (`line 270`):**
+   Holds the numeric ID returned by `setTimeout()`. Declared *outside* the event listener so it persists between keystrokes (via JavaScript closure).
+2. **`filterSearch.addEventListener('input', () => { ... });` (`line 271`):**
+   `'input'` fires on every change to the text box — typing, backspacing, pasting with `Ctrl+V`, or clicking the clear `×` button on `<input type="search">`.
+3. **`clearTimeout(searchDebounceTimer);` (`line 272`):**
+   Cancels the previously scheduled `loadFiles` call if the user typed again before 350 ms elapsed. (Passing `null` on the very first keystroke is safely ignored by JS.)
+4. **`searchDebounceTimer = setTimeout(loadFiles, 350);` (`line 273`):**
+   Schedules `loadFiles` to run after **350 milliseconds** (via the browser's Web APIs → Callback Queue / Event Loop — another great link back to Q1!).
+
+---
+
+## 6.6 Bonus (Pro Knowledge): Debounce vs Throttle
+
+| | **Debounce** *(Used here)* | **Throttle** |
+|---|---|---|
+| **Rule** | Run **only after** activity stops for `X` ms | Run **at most once every** `X` ms during continuous activity |
+| **If user types non-stop for 3 sec** | Fires **0 times** while typing, **1 time** at the end | Fires repeatedly every `X` ms (e.g. every 350 ms) |
+| **Best used for** | **Search boxes**, form validation, window resize end | Scroll listeners, button spam prevention, mouse tracking |
 
 ---
 
