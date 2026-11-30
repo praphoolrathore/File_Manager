@@ -241,9 +241,42 @@ describe('Authentication & Security API Tests', () => {
         });
     });
 
-    // Cleanup: automatically remove dummy users created during tests
+    // ==========================================
+    // 4. LOGOUT & TOKEN REVOCATION TESTS
+    // ==========================================
+    describe('POST /api/auth/logout', () => {
+        it('should block logout with 401 when no token is provided', async () => {
+            const res = await request(app).post('/api/auth/logout');
+
+            expect(res.statusCode).toBe(401);
+            expect(res.body.message).toMatch(/Authentication required/i);
+        });
+
+        it('should revoke a valid JWT token on logout', async () => {
+            const res = await request(app)
+                .post('/api/auth/logout')
+                .set('Authorization', `Bearer ${authToken}`);
+
+            expect(res.statusCode).toBe(200);
+            expect(res.body.message).toMatch(/Logged out successfully/i);
+        });
+
+        it('should reject protected routes with 401 when using a logged-out token', async () => {
+            const res = await request(app)
+                .get('/api/files')
+                .set('Authorization', `Bearer ${authToken}`);
+
+            expect(res.statusCode).toBe(401);
+            expect(res.body.message).toMatch(/revoked/i);
+        });
+    });
+
+    // Cleanup: automatically remove dummy users and test tokens created during tests
     afterAll(() => {
         const { db } = require('../config/db');
         db.prepare("DELETE FROM users WHERE username LIKE 'user_%' OR username LIKE 'trimmed_%'").run();
+        if (authToken) {
+            db.prepare('DELETE FROM revoked_tokens WHERE token = ?').run(authToken);
+        }
     });
 });

@@ -1,6 +1,7 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/user');
+const RevokedToken = require('../models/revokedToken');
 
 const SALT_ROUNDS = 10;
 
@@ -83,4 +84,11 @@ const login = async (req, res) => {
   });
 };
 
-module.exports = { register, login };
+// POST /api/auth/logout
+const logout = (req, res) => {
+  const expiresAt = req.tokenExp || Math.floor(Date.now() / 1000) + 86400;
+  RevokedToken.revoke(req.token, expiresAt);
+  res.json({ message: 'Logged out successfully' });
+};
+
+module.exports = { register, login, logout };
