@@ -14,6 +14,7 @@
 | [Q4](#q4-what-is-bcrypt-and-what-is-salting-and-rounds-of-salting) | What is bcrypt, what is salting, and what are rounds of salting? | `controllers/authController.js`, `models/user.js` |
 | [Q5](#q5-journey-of-a-request-from-client-till-it-reaches-api-server-and-returns-a-response) | Journey of a request from client till it reaches API (server) and returns a response to client | `public/js/dashboard.js`, `server.js`, `routes/fileRoutes.js`, `middleware/authMiddleware.js`, `controllers/fileController.js`, `models/file.js` |
 | [Q6](#q6-why-is-the-search-debounced-and-where-is-the-logic-written) | Why is the search debounced, and where is the logic written? | `public/js/dashboard.js`, `views/dashboard.html`, `controllers/fileController.js`, `models/file.js` |
+| [Q7](#q7-jest--supertest--how-testing-is-implemented-and-its-complete-flow) | How Jest & Supertest are implemented in this project, its complete flow, and all 22 test cases | `package.json`, `server.js`, `tests/auth.test.js`, `config/db.js` |
 
 ---
 
@@ -634,6 +635,130 @@ Time (ms)   User Action   What dashboard.js:270-274 Does
 | **Rule** | Run **only after** activity stops for `X` ms | Run **at most once every** `X` ms during continuous activity |
 | **If user types non-stop for 3 sec** | Fires **0 times** while typing, **1 time** at the end | Fires repeatedly every `X` ms (e.g. every 350 ms) |
 | **Best used for** | **Search boxes**, form validation, window resize end | Scroll listeners, button spam prevention, mouse tracking |
+
+---
+
+# Q7: Jest & Supertest — How Testing Is Implemented and Its Complete Flow
+
+## 7.1 What Are Jest and Supertest?
+
+Your project uses **two libraries together** (listed under `devDependencies` in `package.json:17-20`, because test tools are only needed during development, not in production):
+
+1. **Jest (`^30.5.2`):** The **test runner & assertion framework**. It discovers `*.test.js` files, executes test blocks (`describe`, `it`), runs lifecycle hooks (`afterAll`), verifies expected outcomes (`expect(...)`), and prints the PASS/FAIL report.
+2. **Supertest (`^7.3.2`):** An **HTTP testing library** built specifically for Node/Express apps. Instead of manually opening port `5000` and running `fetch('http://localhost:5000/...')`, Supertest wraps your Express `app` object (`request(app)`), spins up an **ephemeral internal socket**, fires real HTTP requests (`POST`, `GET`, headers, JSON bodies), and gives you back `res.statusCode` and `res.body`.
+
+> **What type of tests are in `tests/auth.test.js`?**
+> They are **Integration Tests** (not isolated unit tests with mocked DBs). Every test exercises the **real** Express middleware chain → **real** JWT signing/verification → **real** bcrypt hashing → **real** SQLite (`data/app.db`) queries!
+
+---
+
+## 7.2 How the Project Is Wired for Testing (`package.json` + `server.js`)
+
+### 1. The Test Script (`package.json:9`)
+```json
+"scripts": {
+  "start": "node server.js",
+  "dev": "node --watch server.js",
+  "test": "jest --runInBand --detectOpenHandles"
+}
+```
+* **`--runInBand`:** By default, Jest spawns multiple parallel worker processes across CPU cores. Because this project uses a **single SQLite file (`data/app.db`)**, parallel processes writing simultaneously can trigger SQLite `SQLITE_BUSY` locking conflicts. `--runInBand` forces Jest to run test files **sequentially in 1 single process**, sharing one DB connection cleanly.
+* **`--detectOpenHandles`:** After all tests finish, Node normally exits. If anything (an open TCP server socket, unclosed timer, or stray DB handle) keeps the event loop alive and makes Jest hang, `--detectOpenHandles` pinpoints exactly what stayed open.
+
+### 2. The `require.main === module` Guard (`server.js:62-65`) — *Crucial!*
+```javascript
+if (require.main === module) {
+  app.listen(PORT, () => console.log(`Application running on http://localhost:${PORT}`));
+}
+module.exports = app;
+```
+* When you run `node server.js`, `require.main` **is** `server.js` → `true` → `app.listen(5000)` binds port 5000 and stays running forever.
+* When Jest runs `const app = require('../server');` (`tests/auth.test.js:3`), `require.main` is **Jest's CLI runner**, NOT `server.js` → `false`! So port `5000` is **never opened** (no port-already-in-use conflicts even if `npm run dev` is running, and Jest won't hang after tests finish!). Instead, `module.exports = app` hands the Express app directly to Supertest.
+
+---
+
+## 7.3 Complete Jest Execution Flow (From `npm test` to Exit)
+
+```mermaid
+flowchart TD
+    S1["1. Terminal: npm test<br/>Runs: jest --runInBand --detectOpenHandles"] --> S2["2. Jest scans project for *.test.js<br/>Finds tests/auth.test.js"]
+    S2 --> S3["3. Top of tests/auth.test.js executes:<br/>require('supertest'), require('jsonwebtoken'), require('../server')"]
+    S3 --> S4["4. server.js loads:<br/>dotenv.config() → config/db.js (opens data/app.db, creates tables)<br/>→ registers middlewares & routes → require.main === module is FALSE (skips app.listen!)<br/>→ exports app"]
+    S4 --> S5["5. Outer describe('Authentication & Security API Tests')<br/>Generates uniqueId = Date.now(), testUsername = user_<ts>"]
+
+    S5 --> G1["6. Group 1: POST /api/auth/register (8 tests)<br/>User created in SQLite users table"]
+    G1 --> G2["7. Group 2: POST /api/auth/login (4 tests)<br/>Valid login saves authToken for later tests"]
+    G2 --> G3["8. Group 3: GET /api/files JWT Guard (7 tests)<br/>Tests missing/Basic/empty/malformed/forged/expired tokens → 401<br/>Tests valid authToken → 200 Array"]
+    G3 --> G4["9. Group 4: POST /api/auth/logout (3 tests)<br/>Blocks no-token (401) → Revokes authToken in revoked_tokens (200)<br/>→ Reuses authToken on GET /api/files → blocked (401)!"]
+
+    G4 --> Clean["10. afterAll() hook runs (lines 275–281)<br/>Deletes dummy users (user_%, trimmed_%) & test revoked_tokens row"]
+    Clean --> Exit["11. --detectOpenHandles checks for leaked sockets/timers<br/>Prints '22 passed, 22 total' & exits with code 0"]
+```
+
+---
+
+## 7.4 Core Jest & Supertest Functions Used in `tests/auth.test.js`
+
+| Keyword / Method | Where Used | Purpose |
+|---|---|---|
+| `describe(name, fn)` | `lines 5, 15, 117, 170, 247` | Groups related tests into named sections (outer suite + 4 nested endpoint groups). |
+| `it(name, async fn)` | 22 times (`lines 16–271`) | Defines one single test case (alias for `test()`). Uses `async` because Supertest requests return Promises. |
+| `request(app)` | Every test | Wraps the exported Express `app` in Supertest to send `.post(...)` or `.get(...)` without starting a live port. |
+| `.send(bodyObj)` | `register` & `login` tests | Attaches JSON request body and sets `Content-Type: application/json`. |
+| `.set(header, val)` | `GET /api/files` & `logout` tests | Sets HTTP headers such as `.set('Authorization', 'Bearer ' + authToken)`. |
+| `expect(val).toBe(x)` | Status codes, username, `Array.isArray` | Strict equality (`===`) check. |
+| `expect(obj).toHaveProperty(k)` | `token`, `user` checks | Verifies JSON response contains the expected key. |
+| `expect(obj).not.toHaveProperty('password_hash')` | `line 28` | Security assertion: confirms password hash is **never** leaked to clients. |
+| `expect(str).toMatch(/regex/i)` | Error message assertions | Case-insensitive regex check against `res.body.message`. |
+| `afterAll(fn)` | `lines 275–281` | Lifecycle hook executed **once** after all 22 tests finish — cleans up dummy test rows from `data/app.db`. |
+
+---
+
+## 7.5 All 22 Test Cases Breakdown (`tests/auth.test.js`)
+
+### Group 1 — Registration (`POST /api/auth/register`, `lines 15–112`, **8 tests**)
+1. **Success (`line 16`):** Valid `testUsername` + `testPassword` → `201`, returns `token` + `user`, ensures **no `password_hash`**.
+2. **Duplicate username (`line 31`):** Re-submitting `testUsername` → `409` (`already taken`).
+3. **Missing password (`line 43`):** Only `username` sent → `400` (`Username and password are required`).
+4. **Username too short (`line 52`):** `'ab'` (2 chars < 3) → `400` (`Username must be 3-30 characters`).
+5. **Username too long (`line 64`):** `'a'.repeat(31)` (31 chars > 30) → `400`.
+6. **Password too short (`line 76`):** `'123'` (3 chars < 6) → `400` (`Password must be 6-72 characters`).
+7. **Password > bcrypt limit (`line 88`):** `'x'.repeat(75)` (> 72 chars) → `400`.
+8. **Whitespace trimming (`line 100`):** `'   trimmed_<id>   '` → `201` and saved as `'trimmed_<id>'`.
+
+### Group 2 — Login (`POST /api/auth/login`, `lines 117–165`, **4 tests**)
+9. **Valid login (`line 118`):** Logs in `testUsername` → `200`, saves `authToken = res.body.token` (`line 130`) for Groups 3 & 4!
+10. **Empty body `{}` (`line 133`):** Missing credentials → `400`.
+11. **Wrong password (`line 142`):** Valid user + `'WrongPassword!'` → `401` (`Invalid username or password`).
+12. **Non-existent user (`line 154`):** Fake username → `401` with the **exact same generic error** (proves user-enumeration defense).
+
+### Group 3 — JWT Middleware Guard (`GET /api/files`, `lines 170–242`, **7 tests**)
+13. **Missing `Authorization` header (`line 171`):** → `401` (`Authentication required`).
+14. **Wrong auth scheme (`line 178`):** `Basic ...` instead of `Bearer ...` → `401`.
+15. **Empty Bearer token (`line 187`):** `'Bearer    '` → `401`.
+16. **Malformed token (`line 196`):** `'Bearer not-a-valid-jwt-token'` → `401` (`Invalid token`).
+17. **Forged secret (`line 205`):** Signed using `'wrong_fake_secret_key'` → `401` (`Invalid token`).
+18. **Expired token (`line 219`):** Signed with real secret and `expiresIn: '0s'` → `401` (`Token expired`).
+19. **Valid JWT (`line 234`):** Sends `Bearer ${authToken}` → `200` and `Array.isArray(res.body) === true`.
+
+### Group 4 — Logout & Token Revocation (`POST /api/auth/logout`, `lines 247–272`, **3 tests**)
+20. **No token on logout (`line 248`):** `POST /api/auth/logout` without header → `401`.
+21. **Valid logout (`line 255`):** `POST /api/auth/logout` with `Bearer ${authToken}` → `200` (`Logged out successfully`) and inserts into `revoked_tokens`.
+22. **Reuse of revoked token (`line 264`):** Re-sends the **same** `authToken` to `GET /api/files` → blocked with `401` (`revoked`).
+
+---
+
+## 7.6 Smart Design Details & Mentor Edge Cases in Your Tests
+
+1. **Why `uniqueId = Date.now()` (`line 7`)?**
+   Even if a previous test run crashed before `afterAll()` ran, timestamped usernames (`user_1700000000000`) guarantee tests won't falsely fail with `409 Username already taken`.
+2. **Why Order Matters Across Groups 1 → 2 → 3 → 4:**
+   Tests share `let authToken = ''` (`line 10`): Group 1 registers `testUsername` → Group 2 logs in and sets `authToken` → Group 3 tests `authToken` works (`200`) → Group 4 logs out `authToken` (`200`) and then proves `authToken` no longer works (`401`). Because `--runInBand` runs them in order, this stateful chain works reliably.
+3. **Why `afterAll()` Cleans Two Tables (`lines 275–281`):**
+   * `DELETE FROM users WHERE username LIKE 'user_%' OR username LIKE 'trimmed_%'` deletes all dummy users created in Groups 1 & 2.
+   * `DELETE FROM revoked_tokens WHERE token = ?` removes the logged-out `authToken` added in Group 4 so `data/app.db` returns to its clean pre-test state.
+4. **Why Login Rate Limiter (`routes/authRoutes.js:11`) Doesn't Fail Tests:**
+   `authLimiter` allows `max: 10` `/login` requests per 15 minutes per IP, and Group 2 only makes 4 `/login` requests per run. *(If you ran `npm test` 3 times within 15 minutes without restarting Jest, the 11th `/login` could hit `429` — good edge case to know!)*
 
 ---
 
