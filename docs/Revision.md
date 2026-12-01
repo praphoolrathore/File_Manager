@@ -17,6 +17,7 @@
 | [Q7](#q7-jest--supertest--how-testing-is-implemented-and-its-complete-flow) | How Jest & Supertest are implemented to test the complete Upload API (`POST /api/files`), and its complete flow | `package.json`, `server.js`, `tests/auth.test.js`, `routes/fileRoutes.js`, `controllers/fileController.js`, `config/db.js` |
 | [Q8](#q8-why-do-we-have-authmiddleware-on-the-logout-route-routesauthroutesjs14) | Why do we have `authMiddleware` on the `/logout` route (`routes/authRoutes.js:14`)? | `routes/authRoutes.js`, `middleware/authMiddleware.js`, `controllers/authController.js`, `models/revokedToken.js` |
 | [Q9](#q9-controllersfilecontrollerjs--complete-word-for-word-line-by-line-explanation) | Complete word-for-word breakdown of every line, helper, JS syntax, and handler in `controllers/fileController.js` | `controllers/fileController.js`, `models/file.js`, `routes/fileRoutes.js` |
+| [Q10](#q10-why-have-we-used-expressstatic-in-serverjs22) | Why have we used `express.static(path.join(__dirname, 'public'))` in `server.js:22`? | `server.js`, `public/css/*`, `public/js/*`, `views/*.html` |
 
 ---
 
@@ -1132,6 +1133,41 @@ const parseId = (value) => (/^\d+$/.test(value) ? Number(value) : null);
 module.exports = { uploadFile, listFiles, downloadFile, updateFile, deleteFile };
 ```
 * Exports all 5 controller handlers as named properties so [`routes/fileRoutes.js`](file:///C:/Users/ASUS/OneDrive/Desktop/File_Manager/routes/fileRoutes.js#L8-L14) can import and attach each one to its HTTP route (`POST /`, `GET /`, `GET /:id/download`, `PUT /:id`, `DELETE /:id`).
+
+---
+
+# Q10: Why have we used `express.static` in `server.js:22`?
+
+```javascript
+app.use(express.static(path.join(__dirname, 'public')));
+```
+
+## 10.1 What Is a "Static" File?
+A **static file** is any file sent to the browser **exactly as it sits on disk**, without running backend logic or building JSON dynamically — such as your CSS stylesheets and frontend JavaScript files inside `public/`:
+* `public/css/login.css`, `public/css/register.css`, `public/css/dashboard.css`
+* `public/js/login.js`, `public/js/register.js`, `public/js/dashboard.js`
+
+## 10.2 Why We Need `express.static`
+By default, **Express blocks direct access to ALL folders on your server** for security (otherwise anyone could visit `http://localhost:5000/.env` or `http://localhost:5000/data/app.db` and steal your secrets and database!).
+
+When `views/dashboard.html` loads in the browser, it contains:
+```html
+<link rel="stylesheet" href="/css/dashboard.css">
+<script src="/js/dashboard.js"></script>
+```
+The browser automatically sends two separate HTTP requests:
+1. `GET http://localhost:5000/css/dashboard.css`
+2. `GET http://localhost:5000/js/dashboard.js`
+
+* **Without `express.static('public')`:** Express has no routes for `/css/dashboard.css` or `/js/dashboard.js` → both return **`404 Not Found`** → your page looks unstyled and buttons stop working!
+* **With `express.static(path.join(__dirname, 'public'))`:** Express exposes **ONLY** the `public/` folder to the browser, sets the proper `Content-Type` (`text/css` or `application/javascript`), and serves those files automatically (note the URL omits `public/` — `/css/dashboard.css` maps to `public/css/dashboard.css`).
+
+## 10.3 Why `path.join(__dirname, 'public')` Instead of Just `'public'`?
+* Using a relative string `'public'` depends on **where** you ran `node` from (Current Working Directory). If you run `node File_Manager/server.js` from Desktop, `'public'` breaks.
+* `path.join(__dirname, 'public')` always resolves relative to `server.js`'s own folder, regardless of where the command was launched.
+
+## 10.4 Why Put `express.static` Near the Top (`server.js:22`)?
+Static requests (`/css/...`, `/js/...`) match and finish immediately **before** `express.json()` or any routers run — saving unnecessary work on every asset request. And because `uploads/` and `data/` are **outside** `public/`, nobody can ever access `.env`, `app.db`, or uploaded files directly via URL without going through `authMiddleware`!
 
 ---
 
