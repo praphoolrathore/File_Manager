@@ -1,31 +1,11 @@
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
 const User = require('../models/user');
 const RevokedToken = require('../models/revokedToken');
-
-const SALT_ROUNDS = 10;
-
-// Creates a signed token that contains only the user's id.
-const generateToken = (userId) =>
-  jwt.sign({ id: userId }, process.env.JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || '1d',
-  });
-
-// Validates username/password from the request body.
-// Returns an error message string, or null if everything is fine.
-const validateCredentials = (username, password) => {
-  if (typeof username !== 'string' || typeof password !== 'string') {
-    return 'Username and password are required';
-  }
-  if (username.trim().length < 3 || username.trim().length > 30) {
-    return 'Username must be 3-30 characters';
-  }
-  if (password.length < 6 || password.length > 72) {
-    // bcrypt only uses the first 72 bytes of a password, so we cap the length
-    return 'Password must be 6-72 characters';
-  }
-  return null;
-};
+const {
+  SALT_ROUNDS,
+  generateToken,
+  validateCredentials,
+} = require('../utils/authHelpers');
 
 // POST /api/auth/register
 const register = async (req, res) => {

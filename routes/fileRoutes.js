@@ -1,10 +1,10 @@
 const express = require('express');
 const multer = require('multer');
 const crypto = require('crypto');
-const path = require('path');
 const fs = require('fs');
 
 const authMiddleware = require('../middleware/authMiddleware');
+const { UPLOAD_DIR, ALLOWED_TYPES } = require('../utils/fileHelpers');
 const {
   uploadFile,
   listFiles,
@@ -13,24 +13,9 @@ const {
   deleteFile,
 } = require('../controllers/fileController');
 
-const UPLOAD_DIR = path.join(__dirname, '..', 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const MAX_FILE_SIZE_MB = Number(process.env.MAX_FILE_SIZE_MB) || 5;
-
-// Allowed types: MIME type -> the extension WE choose for the stored file.
-// The stored extension never comes from the user's filename.
-const ALLOWED_TYPES = {
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/gif': '.gif',
-  'image/webp': '.webp',
-  'application/pdf': '.pdf',
-  'text/plain': '.txt',
-  'text/csv': '.csv',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
-};
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, UPLOAD_DIR),

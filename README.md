@@ -1,146 +1,164 @@
-# File Manager (Express + SQLite + Vanilla Multi-Page MVC)
+# File Manager REST API (Express 5 + SQLite + JWT + Multer + Jest)
 
-A fast, lightweight, and secure personal file management application built strictly following the **Model-View-Controller (MVC)** architectural pattern. Users register and log in, then upload, list, update, download, and delete **their own** files with full ownership isolation.
+A secure, production-structured **File Manager REST API** with a lightweight Vanilla HTML/CSS/JS frontend, built following the **Model-View-Controller (MVC)** architectural pattern.
 
-The frontend is built with pure **HTML5, CSS3, and Vanilla JavaScript** with **dedicated pages for Login, Register, and Dashboard** — completely eliminating React, Vite, bundlers, and centralized API wrappers. Every page directly calls standard `fetch()` for maximum simplicity and performance.
+Users can register, log in, log out (with server-side JWT revocation), upload files to local disk, store file metadata in SQLite, search/filter/sort via query parameters, download, update/replace, and delete **their own** files with strict ownership isolation.
 
 ---
 
-## MVC Architecture & Multi-Page Directory Structure
+## Tech Stack
 
-The project strictly separates concerns across **Models**, **Views**, and **Controllers**, giving each frontend page its own dedicated View, CSS stylesheet, and JavaScript logic:
+- **Runtime & Framework:** Node.js (v22+), Express `^5.3.0`
+- **Database:** SQLite via `better-sqlite3` (`^13.2.0`, WAL mode & Foreign Keys enabled)
+- **Authentication & Security:** `jsonwebtoken` (HS256 pinning + SQLite token revocation on logout), `bcryptjs` (10 salt rounds), `express-rate-limit` (brute-force protection on `/login`)
+- **File Uploads:** `multer` (`^2.5.0`, disk storage with UUID renaming, MIME whitelist, 5 MB cap)
+- **Testing:** `jest` (`^30.5.2`) + `supertest` (`^7.3.2`)
+- **Frontend:** Multi-page Vanilla HTML5, CSS3, and JavaScript (direct `fetch()` calls, debounced search, BFCache/Back-button logout guard)
+
+---
+
+## Project Structure (MVC + Middleware + Utils + Tests)
 
 ```text
-file_manager/
+File_Manager/
 ├── config/
-│   └── db.js                 # Database configuration & table initialization
-├── models/                   # [M] MODEL: Data access layer & business entities
-│   ├── user.js               # User entity (database queries & constraints)
-│   └── file.js               # File metadata entity (database queries, updates & ownership filters)
-├── views/                    # [V] VIEW: Dedicated semantic HTML5 pages
-│   ├── login.html            # Login page view (/login)
-│   ├── register.html         # Registration page view (/register)
-│   └── dashboard.html        # Dashboard repository view (/dashboard)
-├── controllers/              # [C] CONTROLLER: Request handling & business logic
-│   ├── authController.js     # User registration & login logic
-│   ├── fileController.js     # Upload, list, update/replace, download & delete file logic
-│   └── viewController.js     # Serves dedicated page views (renderLogin, renderRegister, renderDashboard)
-├── routes/                   # HTTP routing mapping endpoints to controllers
-│   ├── authRoutes.js         # /api/auth routes
-│   ├── fileRoutes.js         # /api/files routes
-│   └── viewRoutes.js         # Page view routes (/, /login, /register, /dashboard)
-├── middleware/               # Express middleware
-│   └── authMiddleware.js     # JWT Bearer token authentication guard
-├── public/                   # Client-side static assets (served by Express)
-│   ├── css/                  # Dedicated page stylesheets
-│   │   ├── login.css         # Login page styling
-│   │   ├── register.css      # Register page styling
-│   │   └── dashboard.css     # Dashboard & table styling
-│   └── js/                   # Dedicated page scripts (direct fetch calls, no api.js)
-│       ├── login.js          # Login form logic & session initiation
-│       ├── register.js       # Register form logic & validation
-│       └── dashboard.js      # Dashboard controller (upload, update, delete, stream download)
-├── uploads/                  # Secure disk storage for uploaded files (UUID naming)
+│   └── db.js                 # Opens SQLite (WAL + FK pragmas) & creates tables/indexes
+├── controllers/              # [C] Request orchestration & business logic
+│   ├── authController.js     # Register, login, and server-side JWT logout
+│   ├── fileController.js     # Upload, list/filter, download, update/replace, delete
+│   └── viewController.js     # Serves HTML views (no-cache headers on /dashboard)
+├── middleware/
+│   └── authMiddleware.js     # Verifies Bearer JWT (HS256) & rejects revoked tokens
+├── models/                   # [M] Prepared-statement SQLite queries only
+│   ├── user.js               # User creation & lookup (never exposes password_hash)
+│   ├── file.js               # File CRUD, ownership checks, safe query filtering & sorting
+│   └── revokedToken.js       # Blacklists logged-out JWTs & prunes expired entries
+├── routes/                   # Maps HTTP method + URL to middlewares & controllers
+│   ├── authRoutes.js         # /api/auth/* (with rate limiting & logout protection)
+│   ├── fileRoutes.js         # /api/files/* (authMiddleware + Multer upload config)
+│   └── viewRoutes.js         # /, /login, /register, /dashboard
+├── utils/                    # Reusable validation, token, path & file helpers
+│   ├── authHelpers.js        # SALT_ROUNDS, generateToken(), validateCredentials()
+│   └── fileHelpers.js        # ALLOWED_TYPES, toIso(), toPublic(), resolveStoredPath(),
+│                             # fixFilenameEncoding(), parseId(), safeUnlink()
+├── views/                    # [V] Dedicated HTML pages
+│   ├── login.html
+│   ├── register.html
+│   └── dashboard.html
+├── public/                   # Static assets served via express.static()
+│   ├── css/                  # login.css, register.css, dashboard.css
+│   └── js/                   # login.js, register.js, dashboard.js
+├── tests/
+│   └── auth.test.js          # 14 Jest + Supertest integration tests for POST /api/files
+├── docs/
+│   └── Revision.md           # Concept notes, architecture diagrams & Q&A revision guide
+├── uploads/                  # Local disk directory for UUID-renamed uploaded files
 ├── data/                     # SQLite database storage (app.db)
-├── .env                      # Environment configuration
-├── .env.example              # Environment template for setup
-├── .gitignore                # Git exclusions
-├── package.json              # Application dependencies & scripts
-├── server.js                 # Express application entry point
-└── README.md
+├── .env                      # Environment variables (ignored by git)
+├── package.json
+└── server.js                 # Express entry point, middleware pipeline & error handler
 ```
 
 ---
 
-## Page Routes
-
-| Route | View File | CSS File | JS File | Purpose |
-|---|---|---|---|---|
-| `GET /` | — | — | — | Automatically redirects to `/login` |
-| `GET /login` | `views/login.html` | `public/css/login.css` | `public/js/login.js` | User login form |
-| `GET /register` | `views/register.html` | `public/css/register.css` | `public/js/register.js` | User registration form |
-| `GET /dashboard` | `views/dashboard.html` | `public/css/dashboard.css` | `public/js/dashboard.js` | Authenticated file management dashboard |
-
----
-
-## Technology Stack
-
-- **Runtime & Server:** Node.js (v22+), Express 5
-- **Database:** SQLite via `better-sqlite3` (WAL mode enabled)
-- **Security & Auth:** `bcryptjs` (password hashing), `jsonwebtoken` (JWT tokens)
-- **File Uploads:** `multer` (disk storage with UUID renaming & extension whitelisting)
-- **Frontend:** Pure HTML5, CSS3, Vanilla JavaScript (No React, Vite, or external JS libraries)
-
----
-
-## Installation & Setup
+## Setup & Running Locally
 
 ### 1. Prerequisites
-- Node.js 22 or newer.
+- **Node.js 20+** (tested on Node v22)
 
-### 2. Configure Environment
-Verify or create a `.env` file in the project root:
-```env
-PORT=5000
-DB_PATH=./data/app.db
-JWT_SECRET=your_super_secret_random_key_here
-JWT_EXPIRES_IN=1d
-MAX_FILE_SIZE_MB=5
-```
-
-### 3. Install Dependencies
+### 2. Install Dependencies
 ```bash
 npm install
 ```
 
-### 4. Run the Application
+### 3. Configure `.env`
+Create a `.env` file in the project root:
+```env
+PORT=5000
+DB_PATH=./data/app.db
+JWT_SECRET=replace_with_a_long_random_secret_string
+JWT_EXPIRES_IN=30m
+MAX_FILE_SIZE_MB=5
+```
+
+### 4. Start the Server
 ```bash
 # Start server
 npm start
 
-# Or in development mode with automatic reload:
+# Or start with auto-reload during development
 npm run dev
 ```
 
-Open your browser at: **`http://localhost:5000`** (automatically redirects to `http://localhost:5000/login`).
-
----
-
-## Key Features
-
-1. **Dedicated Multi-Page Views:** Each screen (`/login`, `/register`, `/dashboard`) has its own independent HTML, CSS, and JS file.
-2. **Direct `fetch()` Calls:** No intermediary API layer or wrapper functions. Every page script directly dispatches native browser `fetch()` calls.
-3. **Custom File Display Names:** Users can assign a custom display name when uploading a file (e.g., *"Q4 Balance Sheet"*), displayed prominently on the UI.
-4. **File Update & Replacement:** An **"✏ Update"** button on each row allows users to:
-   - **Replace the file** if the wrong file was originally uploaded (the old physical file is cleanly deleted from disk).
-   - **Edit/Rename the display name** on the UI.
-5. **Strict Ownership Isolation:** All queries for files enforce `WHERE uploaded_by = ?`. Users cannot view, update, download, or delete other users' files.
-6. **Secure File Uploads:**
-   - Whitelist allowed file types (PNG, JPEG, GIF, WebP, PDF, TXT, CSV, DOCX, XLSX).
-   - Server-side extension enforcement (never trusts client-supplied extensions).
-   - Saved under randomized UUIDs to prevent directory traversal and file collisions.
-7. **Authenticated Streaming Downloads:** Downloads utilize the verified JWT Bearer token and browser Blob streaming.
-8. **Session Management:**
-   - Tokens stored in `localStorage`.
-   - Automatic redirect from `/dashboard` to `/login` if token is absent or expired (HTTP 401).
-9. **Drag-and-Drop Interface:** Interactive dropzone with file preview, size formatting, and upload progress indicator.
-10. **Deletion Confirmation:** Built-in HTML5 modal confirmation dialog before irreversible deletions.
+Open **`http://localhost:5000`** in your browser (redirects to `/login`).
 
 ---
 
 ## API Reference
 
-| Method | Endpoint | Auth Required | Description |
+### Authentication Endpoints (`/api/auth`)
+
+| Method | Endpoint | Auth | Rate Limit | Request Body / Notes |
+|---|---|---|---|---|
+| `POST` | `/api/auth/register` | No | — | JSON `{ "username": "3-30 chars", "password": "6-72 chars" }` → `201` `{ token, user }` |
+| `POST` | `/api/auth/login` | No | 10 req / 15 min | JSON `{ "username": "...", "password": "..." }` → `200` `{ token, user }` |
+| `POST` | `/api/auth/logout` | `Bearer <token>` | — | Revokes active JWT in `revoked_tokens` → `200` `{ "message": "Logged out successfully" }` |
+
+### File Management Endpoints (`/api/files`)
+> All `/api/files` routes require `Authorization: Bearer <token>` (`authMiddleware` runs before Multer).
+
+| Method | Endpoint | Body / Query Params | Description |
 |---|---|---|---|
-| `GET` | `/` | No | Redirects to `/login` |
-| `GET` | `/login` | No | Serves Login page view |
-| `GET` | `/register` | No | Serves Register page view |
-| `GET` | `/dashboard` | No | Serves Dashboard page view |
-| `GET` | `/api/health` | No | Health check status endpoint |
-| `POST` | `/api/auth/register` | No | Creates a user account (`username`, `password`) |
-| `POST` | `/api/auth/login` | No | Authenticates user and returns JWT token |
-| `GET` | `/api/files` | Yes (`Bearer <token>`) | Lists all files belonging to authenticated user |
-| `POST` | `/api/files` | Yes (`Bearer <token>`) | Uploads a file (multipart/form-data: `file`, optional `display_name`) |
-| `PUT` | `/api/files/:id` | Yes (`Bearer <token>`) | Updates file (optional replacement `file`, optional `display_name`) |
-| `GET` | `/api/files/:id/download` | Yes (`Bearer <token>`) | Streams the requested file for download |
-| `DELETE` | `/api/files/:id` | Yes (`Bearer <token>`) | Deletes database record and physical disk file |
+| `POST` | `/api/files` | `multipart/form-data`: `file` *(required)*, `display_name` or `name` *(optional)* | Validates MIME & size (max 5 MB), saves file with UUID name to `uploads/`, stores metadata in SQLite (`201`) |
+| `GET` | `/api/files` | Optional query params: `?search=`, `?type=`, `?sort=name\|size\|type\|uploaded`, `?order=asc\|desc` | Lists files owned by the authenticated user with safe search, filter & sort (`200`) |
+| `GET` | `/api/files/:id/download` | Path param `:id` | Verifies ownership & disk existence, preserves file extension, streams attachment (`200`) |
+| `PUT` | `/api/files/:id` | Path param `:id`; `multipart/form-data` or JSON: `display_name`/`name`, optional replacement `file` | Partially updates metadata via SQL `COALESCE` and/or swaps physical file cleanly (`200`) |
+| `DELETE` | `/api/files/:id` | Path param `:id` | Removes SQLite row first (owner check), then unlinks file from `uploads/` (`200`) |
+
+### Page Routes (`/`)
+- `GET /` → redirects to `/login`
+- `GET /login` → serves `views/login.html`
+- `GET /register` → serves `views/register.html`
+- `GET /dashboard` → serves `views/dashboard.html` with `Cache-Control: no-store` headers
+
+---
+
+## Security & Engineering Highlights
+
+1. **Authentication & Logout Revocation:**
+   - Passwords hashed with `bcryptjs` (`SALT_ROUNDS = 10`, timing-safe comparison, generic login errors to prevent user enumeration).
+   - JWTs pinned to `HS256` (`algorithms: ['HS256']`) to block `alg: none` attacks; logged-out tokens are persisted in SQLite `revoked_tokens` (with an `expires_at` index for auto-pruning) and rejected by `authMiddleware`.
+2. **File Upload Hardening:**
+   - `authMiddleware` executes **before** Multer so unauthenticated requests never write to disk.
+   - Allowed MIME whitelist (`png`, `jpg`, `gif`, `webp`, `pdf`, `txt`, `csv`, `docx`, `xlsx`) with server-chosen extensions + `crypto.randomUUID()` filenames (no collisions or path traversal).
+   - UTF-8 filename recovery (`fixFilenameEncoding`), `resolveStoredPath()` containment guard, and automatic orphan-file cleanup (`safeUnlink`) if a database write fails.
+3. **Database & Query Safety:**
+   - SQLite `PRAGMA foreign_keys = ON` (`ON DELETE CASCADE`) and `PRAGMA journal_mode = WAL` for non-blocking concurrent reads/writes.
+   - Prepared statements (`?` and `@param` bindings) across all models, strict `WHERE id = ? AND uploaded_by = ?` IDOR ownership checks, and whitelisted `ORDER BY` columns (`SORT_COLUMNS`).
+4. **Centralized Error Handling & UI Safeguards:**
+   - Express 5 auto-forwards async errors to the 4-argument handler in `server.js` (mapping `LIMIT_FILE_SIZE` to `413`, Multer/filter errors to `400`, and masking `500` internals).
+   - Dashboard search is debounced (`350ms`), and Back-button access after logout is blocked via `no-store` headers + `pageshow` session checks + `window.location.replace()`.
+
+---
+
+## Automated Testing (`Jest` + `Supertest`)
+
+Run the test suite:
+```bash
+npm test
+```
+
+* Runs `jest --runInBand --detectOpenHandles` (`--runInBand` runs tests sequentially so SQLite has zero lock contention; `require.main === module` in `server.js` prevents `app.listen()` from binding a port during tests).
+* [`tests/auth.test.js`](tests/auth.test.js) runs **14 integration tests** covering the **Upload API (`POST /api/files`)**:
+  - **Auth Guard (4 tests):** missing header, invalid/forged token, expired token, revoked/logged-out token (`401`)
+  - **Valid Uploads & Storage (5 tests):** text upload + custom `display_name` + SQLite row & physical disk byte verification + `toPublic()` sanitization, image upload without `display_name`, `name` alias, whitespace trim & 255-char cap, and UTF-8 filename preservation (`201`)
+  - **Validation & Multer Limits (5 tests):** missing file (`400`), wrong field name (`400`), disallowed `.js` MIME type (`400`), file > 5 MB (`413`), and multiple files (`400`)
+* `afterAll()` cleans up every uploaded test file from `uploads/` and removes temporary test users/tokens from SQLite.
+
+---
+
+## Additional Project Docs
+- [`docs/Revision.md`](docs/Revision.md) — Detailed Q&A revision notes with flowcharts
+- [`docs/API_FLOW_AND_FUNCTIONS.md`](docs/API_FLOW_AND_FUNCTIONS.md) — Step-by-step request pathways from `server.js`
+- [`docs/LEARNING_GUIDE.md`](docs/LEARNING_GUIDE.md) — Beginner-to-pro study guide
+- [`docs/MENTOR_QA.md`](docs/MENTOR_QA.md) — Mentor interview Q&A bank

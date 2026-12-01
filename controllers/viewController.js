@@ -10,10 +10,6 @@ const renderRegister = (req, res) => {
 };
 
 const renderDashboard = (req, res) => {
-  // Prevent browser HTTP cache & Back-Forward Cache (BFCache) from showing
-  // a stale authenticated dashboard when clicking the Back button after logout.
-  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  res.set('Pragma', 'no-cache');
   res.set('Expires', '0');
   res.sendFile(path.join(__dirname, '..', 'views', 'dashboard.html'));
 };

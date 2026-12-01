@@ -38,7 +38,7 @@
     <section class="panel">
       <div class="panel-header">
         <h3>Upload File</h3>
-        <span class="max-size-hint text-muted">(Max 5 MB)</span>
+        <span class="max-size">(Max 5 MB)</span>
       </div>
 
       <form id="upload-form" class="upload-form">
@@ -84,13 +84,8 @@
 
       <!-- Query Param Filters -->
       <div class="filter-bar">
-        <input
-          type="search"
-          id="filter-search"
-          class="form-input filter-input"
-          placeholder="Search by name..."
-          maxlength="100"
-        />
+        <input type="search" id="filter-search" class="form-input filter-input" placeholder="Search by name..."
+          maxlength="100" />
         <select id="filter-type" class="form-input filter-select">
           <option value="">All types</option>
           <option value="image/png">PNG</option>

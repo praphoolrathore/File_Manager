@@ -47,10 +47,6 @@ db.exec(`
 `);
 
 // Migration safeguard: Ensure display_name column exists if database already existed
-const fileColumns = db.prepare('PRAGMA table_info(files)').all();
-if (!fileColumns.some((col) => col.name === 'display_name')) {
-  db.exec('ALTER TABLE files ADD COLUMN display_name TEXT;');
-}
 
 console.log(`SQLite ready: ${dbPath}`);
 
