@@ -16,6 +16,7 @@
 | [Q6](#q6-why-is-the-search-debounced-and-where-is-the-logic-written) | Why is the search debounced, and where is the logic written? | `public/js/dashboard.js`, `views/dashboard.html`, `controllers/fileController.js`, `models/file.js` |
 | [Q7](#q7-jest--supertest--how-testing-is-implemented-and-its-complete-flow) | How Jest & Supertest are implemented to test the complete Upload API (`POST /api/files`), and its complete flow | `package.json`, `server.js`, `tests/auth.test.js`, `routes/fileRoutes.js`, `controllers/fileController.js`, `config/db.js` |
 | [Q8](#q8-why-do-we-have-authmiddleware-on-the-logout-route-routesauthroutesjs14) | Why do we have `authMiddleware` on the `/logout` route (`routes/authRoutes.js:14`)? | `routes/authRoutes.js`, `middleware/authMiddleware.js`, `controllers/authController.js`, `models/revokedToken.js` |
+| [Q9](#q9-controllersfilecontrollerjs--complete-word-for-word-line-by-line-explanation) | Complete word-for-word breakdown of every line, helper, JS syntax, and handler in `controllers/fileController.js` | `controllers/fileController.js`, `models/file.js`, `routes/fileRoutes.js` |
 
 ---
 
@@ -794,6 +795,343 @@ flowchart LR
 3. **Access Control Logic:**
    * `/register` & `/login` **issue** a new token — the user doesn't have one yet, so they cannot pass `authMiddleware`.
    * `/logout` **revokes** an active token — only an authenticated user holding a currently valid, unrevoked JWT can log out (`401` if not logged in or already logged out).
+
+---
+
+# Q9: `controllers/fileController.js` — Complete Word-for-Word, Line-by-Line Explanation
+
+`controllers/fileController.js` (`199 lines`) contains all **business logic** for uploading, listing/filtering, downloading, updating, and deleting files. Below is **every single line, helper, operator, and design decision** explained word for word.
+
+```mermaid
+flowchart LR
+    Routes["routes/fileRoutes.js<br/>(after authMiddleware + Multer)"] --> Ctrl["controllers/fileController.js"]
+    Ctrl -->|"uploadFile / listFiles / downloadFile<br/>updateFile / deleteFile"| Model["models/file.js (SQLite)"]
+    Ctrl -->|"fs.existsSync / fs.promises.unlink<br/>res.download"| Disk["uploads/ (Local Disk)"]
+```
+
+---
+
+## 9.1 Imports & Base Paths (`lines 1–6`)
+
+```javascript
+1: const path = require('path');
+2: const fs = require('fs');
+3: const File = require('../models/file');
+4:
+5: const ROOT_DIR = path.join(__dirname, '..');
+6: const UPLOAD_DIR = path.join(ROOT_DIR, 'uploads');
+```
+
+* **`path`** (`line 1`): Node's built-in module for safely manipulating file paths across Windows (`\`) and Linux (`/`).
+* **`fs`** (`line 2`): Node's built-in File System module (`fs.existsSync`, `fs.promises.unlink`).
+* **`File`** (`line 3`): Imports our Model (`models/file.js`) that runs all SQLite queries on the `files` table.
+* **`__dirname`**: Special Node.js variable holding the folder path of the current file (`.../File_Manager/controllers`).
+* **`ROOT_DIR = path.join(__dirname, '..')`** (`line 5`): Moves up one folder (`..`) to the project root (`.../File_Manager`).
+* **`UPLOAD_DIR = path.join(ROOT_DIR, 'uploads')`** (`line 6`): Builds the exact absolute path to `.../File_Manager/uploads`.
+
+---
+
+## 9.2 Helper Functions (`lines 10–37`)
+
+### Helper 1: `toIso` (`line 10`)
+```javascript
+const toIso = (sqliteDate) => sqliteDate.replace(' ', 'T') + 'Z';
+```
+* **Input:** `sqliteDate`, e.g. `"2026-11-20 01:33:00"` (created by SQLite's `datetime('now')`, which is always UTC time, **without** a timezone label).
+* **`.replace(' ', 'T')`:** Replaces the middle space with `'T'` → `"2026-11-20T01:33:00"`.
+* **`+ 'Z'`:** Appends `'Z'` (Zulu / UTC marker) → `"2026-11-20T01:33:00Z"`.
+* **Why:** Without `'T'` and `'Z'`, `new Date("2026-11-20 01:33:00")` in the browser treats the timestamp as **local time** (e.g. IST `+05:30`), shifting timestamps by 5.5 hours!
+
+---
+
+### Helper 2: `toPublic` (`lines 13–20`)
+```javascript
+const toPublic = (file) => ({
+  id: file.id,
+  original_name: file.original_name,
+  display_name: file.display_name || file.original_name,
+  mime_type: file.mime_type,
+  size: file.size,
+  uploaded_at: toIso(file.uploaded_at),
+});
+```
+* **`=> ({ ... })`**: Arrow function wrapped in parentheses `(...)` so JavaScript knows `{ ... }` is a returned **object literal**, not a function code block!
+* **`file.display_name || file.original_name`**: Fallback — if `display_name` is `null` or empty, return `original_name`.
+* **`uploaded_at: toIso(file.uploaded_at)`**: Converts the timestamp to UTC ISO-8601.
+* **Security Purpose (Data Sanitizer / DTO):** Deliberately leaves out `file.path`, `file.stored_name` (the server UUID filename), and `file.uploaded_by`. Internal disk paths must never be exposed to clients.
+
+---
+
+### Helper 3: `resolveStoredPath` (`lines 23–26`)
+```javascript
+const resolveStoredPath = (storedPath) => {
+  const absolute = path.resolve(ROOT_DIR, storedPath);
+  return absolute.startsWith(UPLOAD_DIR + path.sep) ? absolute : null;
+};
+```
+* **`path.resolve(ROOT_DIR, storedPath)`:** Turns `'uploads/uuid.jpg'` into `'C:\...\File_Manager\uploads\uuid.jpg'`. (Note: if `storedPath` somehow had `../../Windows/System32/config`, `path.resolve` resolves those `..` segments completely.)
+* **`absolute.startsWith(UPLOAD_DIR + path.sep)`:** Verifies the resolved path is **strictly inside `uploads/`** (`path.sep` is `\` on Windows, `/` on Linux).
+  * **Why `+ path.sep` matters:** Without the trailing slash (`uploads\`), a sneaky folder named `uploads_secret\file.txt` would still pass `.startsWith('...\uploads')`! Including `path.sep` closes that loophole.
+* **`? absolute : null`**: Ternary operator — returns the safe `absolute` path if valid, otherwise `null` (Path Traversal defense).
+
+---
+
+### Helper 4: `fixFilenameEncoding` (`line 30`)
+```javascript
+const fixFilenameEncoding = (name) => Buffer.from(name, 'latin1').toString('utf8');
+```
+* **Why:** Browsers send multipart filenames encoded in **UTF-8**, but Multer/Busboy decodes the header bytes using **Latin-1 (ISO-8859-1)** by default. That turns `"résumé.txt"` into `"rÃ©sumÃ©.txt"`!
+* **`Buffer.from(name, 'latin1')`:** Recovers the exact original raw bytes.
+* **`.toString('utf8')`:** Decodes those exact bytes properly as UTF-8, restoring `"résumé.txt"` or Hindi characters cleanly.
+
+---
+
+### Helper 5: `parseId` (`line 33`)
+```javascript
+const parseId = (value) => (/^\d+$/.test(value) ? Number(value) : null);
+```
+* URL parameters (`req.params.id`) are always **strings** (e.g., `"5"` or `"abc"`).
+* **Regex `/^\d+$/`:**
+  * `^` = start of string
+  * `\d` = a digit (`0–9`)
+  * `+` = one or more digits
+  * `$` = end of string
+* **`.test(value)`:** Returns `true` ONLY if the **entire** string consists of positive digits.
+  * `"5"` → `true` → `Number("5")` returns `5`.
+  * `"5abc"`, `"-1"`, `"1.5"`, `"abc"` → `false` → returns `null`.
+  * *(Why not `parseInt("5abc")`? Because `parseInt("5abc")` silently returns `5`! This regex is strict.)*
+
+---
+
+## 9.3 `uploadFile` — `POST /api/files` (`lines 40–68`)
+
+```javascript
+40: const uploadFile = async (req, res) => {
+41:   if (!req.file) {
+42:     return res.status(400).json({ message: 'No file uploaded (use the field name "file")' });
+43:   }
+```
+* **`async (req, res)`:** Marks the function asynchronous so we can use `await` inside, and in **Express 5**, any thrown error automatically forwards to the central error handler (`server.js:47`).
+* **`if (!req.file)`:** Multer sets `req.file` only if a file was uploaded under field name `'file'`. If missing, stops immediately with `400 Bad Request`.
+
+```javascript
+45:   const rawOriginalName = fixFilenameEncoding(req.file.originalname).slice(0, 255);
+46:   const rawDisplayName = req.body?.name || req.body?.display_name;
+47:   const displayName =
+48:     typeof rawDisplayName === 'string' && rawDisplayName.trim().length > 0
+49:       ? rawDisplayName.trim().slice(0, 255)
+50:       : rawOriginalName;
+```
+* **`line 45`:** Fixes UTF-8 filename encoding and truncates to `255` characters (`.slice(0, 255)`).
+* **`line 46`:** Uses optional chaining (`req.body?.name`) so it won't crash if `req.body` is undefined; accepts either `name` or `display_name`.
+* **`lines 47–50`:** Checks `typeof rawDisplayName === 'string'` (prevents crashes if someone sends an array/object) and `trim().length > 0` (rejects blank whitespace). If valid, trims spaces and caps at `255` chars; otherwise falls back to `rawOriginalName`.
+
+```javascript
+52:   try {
+53:     const saved = File.create({
+54:       original_name: rawOriginalName,
+55:       display_name: displayName,
+56:       stored_name: req.file.filename,
+57:       mime_type: req.file.mimetype,
+58:       size: req.file.size,
+59:       path: path.posix.join('uploads', req.file.filename),
+60:       uploaded_by: req.user.id,
+61:     });
+62:     res.status(201).json(toPublic(saved));
+63:   } catch (err) {
+64:     await fs.promises.unlink(req.file.path).catch(() => { });
+65:     throw err;
+66:   }
+```
+* **`stored_name: req.file.filename`:** The safe `<UUID>.<ext>` generated by Multer (`routes/fileRoutes.js:39`).
+* **`path.posix.join('uploads', req.file.filename)` (`line 59`):** Forces forward slashes (`'uploads/uuid.jpg'`) regardless of Windows `\`, keeping DB paths portable across OSes.
+* **`uploaded_by: req.user.id` (`line 60`):** Taken **exclusively** from the verified JWT (`authMiddleware`), never from `req.body`.
+* **`res.status(201).json(toPublic(saved))` (`line 62`):** Sends `201 Created` with sanitized metadata.
+* **Orphan File Cleanup (`lines 63–67`):** Because Multer already saved the file onto disk *before* `uploadFile` ran, if `File.create(...)` fails (e.g., DB error), `await fs.promises.unlink(req.file.path)` deletes that disk file so no orphan remains. `.catch(() => {})` prevents an unlink failure from hiding the real DB error, and `throw err;` passes the original error to `server.js:47`!
+
+---
+
+## 9.4 `listFiles` — `GET /api/files` (`lines 76–80`)
+
+```javascript
+76: const listFiles = async (req, res) => {
+77:   const { search, type, sort, order } = req.query;
+78:   const files = File.findByUserFiltered(req.user.id, { search, type, sort, order });
+79:   res.json(files.map(toPublic));
+80: };
+```
+* **`const { search, type, sort, order } = req.query;` (`line 77`):** Extracts URL query parameters (from `?search=photo&type=image/jpeg&sort=size&order=desc`). Any missing param is `undefined`.
+* **`File.findByUserFiltered(...)` (`line 78`):** Queries SQLite strictly filtered by `uploaded_by = req.user.id`, applying safe parameterized `LIKE`/`=` filters and whitelisted `ORDER BY` sorting (`models/file.js:53-74`).
+* **`files.map(toPublic)` (`line 79`):** Runs `toPublic()` on every DB row in the array and returns `200 OK` JSON.
+
+---
+
+## 9.5 `downloadFile` — `GET /api/files/:id/download` (`lines 83–105`)
+
+```javascript
+83: const downloadFile = async (req, res) => {
+84:   const id = parseId(req.params.id);
+85:   const file = id && File.findByIdAndUser(id, req.user.id);
+86:   if (!file) return res.status(404).json({ message: 'File not found' });
+```
+* **`parseId(req.params.id)` (`line 84`):** Parses `:id` from `/api/files/5/download` into `5` (or `null`).
+* **`id && File.findByIdAndUser(id, req.user.id)` (`line 85`):** Short-circuit evaluation — if `id` is `null`, doesn't even touch SQLite; otherwise queries `WHERE id = ? AND uploaded_by = ?` (**IDOR protection**).
+* **`if (!file)` (`line 86`):** Returns `404` whether the file doesn't exist OR belongs to someone else (never confirms existence of other users' files!).
+
+```javascript
+88:   const absolutePath = resolveStoredPath(file.path);
+89:   if (!absolutePath || !fs.existsSync(absolutePath)) {
+90:     return res.status(404).json({ message: 'File is missing on the server' });
+91:   }
+```
+* Checks path traversal safety (`resolveStoredPath`) AND verifies the physical file actually exists on disk (`fs.existsSync`).
+
+```javascript
+94:   let downloadFilename = file.display_name || file.original_name;
+95:   const ext = path.extname(file.original_name);
+96:   if (ext && !downloadFilename.toLowerCase().endsWith(ext.toLowerCase())) {
+97:     downloadFilename += ext;
+98:   }
+```
+* **`path.extname('photo.jpg')` → `'.jpg'`:** If the user renamed `display_name` to `"Holiday"` (no `.jpg`), this appends `.jpg` → `"Holiday.jpg"` so the user's OS knows what program should open it! Uses `.toLowerCase()` so `"Holiday.JPG"` doesn't become `"Holiday.JPG.jpg"`.
+
+```javascript
+100:   res.download(absolutePath, downloadFilename, (err) => {
+101:     if (err && !res.headersSent) {
+102:       res.status(500).json({ message: 'Could not send file' });
+103:     }
+104:   });
+```
+* **`res.download(path, filename, cb)`:** Express sets `Content-Disposition: attachment; filename="..."` + `Content-Type` and streams the file.
+* **`!res.headersSent` (`line 101`):** Crucial Express guard — you cannot send a `500 JSON` response if the file stream already started sending HTTP headers/bytes to the client (`ERR_HTTP_HEADERS_SENT`).
+
+---
+
+## 9.6 `updateFile` — `PUT /api/files/:id` (`lines 108–171`)
+
+```javascript
+108: const updateFile = async (req, res) => {
+109:   const id = parseId(req.params.id);
+110:   const existingFile = id && File.findByIdAndUser(id, req.user.id);
+111:   if (!existingFile) {
+112:     if (req.file) {
+113:       await fs.promises.unlink(req.file.path).catch(() => { });
+114:     }
+115:     return res.status(404).json({ message: 'File not found' });
+116:   }
+```
+* **Important Multer timing detail:** Because `upload.single('file')` runs *before* `updateFile` (`routes/fileRoutes.js:67`), if a user sends a replacement file to a non-existent or unauthorized `:id`, Multer already wrote `req.file` to disk! Lines `112–114` immediately delete that orphan upload before returning `404`.
+
+```javascript
+118:   const rawDisplayName = req.body?.name ?? req.body?.display_name;
+119:   const hasNewName = typeof rawDisplayName === 'string' && rawDisplayName.trim().length > 0;
+120:   const newDisplayName = hasNewName ? rawDisplayName.trim().slice(0, 255) : undefined;
+121:
+122:   const updateData = {};
+123:   if (newDisplayName !== undefined) {
+124:     updateData.display_name = newDisplayName;
+125:   }
+126:
+127:   const oldAbsolutePath = resolveStoredPath(existingFile.path);
+```
+* **`??` (Nullish Coalescing):** Picks `req.body.name` unless it is `null`/`undefined`, in which case picks `req.body.display_name`.
+* Stores `newDisplayName` in `updateData` only if non-empty, and saves `oldAbsolutePath` so we can clean up the old file *after* replacing it.
+
+```javascript
+130:   if (req.file) {
+131:     const rawOriginalName = fixFilenameEncoding(req.file.originalname).slice(0, 255);
+132:     updateData.original_name = rawOriginalName;
+133:     updateData.stored_name = req.file.filename;
+134:     updateData.mime_type = req.file.mimetype;
+135:     updateData.size = req.file.size;
+136:     updateData.path = path.posix.join('uploads', req.file.filename);
+137:
+138:     if (newDisplayName === undefined && (!existingFile.display_name || existingFile.display_name === existingFile.original_name)) {
+139:       updateData.display_name = rawOriginalName;
+140:     }
+141:   }
+```
+* If a replacement file was attached (`req.file`), updates all 5 file metadata columns (`original_name`, `stored_name`, `mime_type`, `size`, `path`).
+* **Smart UX (`lines 138–140`):** If the user didn't pass a new `display_name` AND hadn't previously given the old file a custom name (its `display_name` was equal to its old `original_name`), update `display_name` to match the new file's name! (Whereas if they *had* named it `"Resume"`, keep `"Resume"`!)
+
+```javascript
+144:   if (Object.keys(updateData).length === 0) {
+145:     return res.status(400).json({ message: 'No update data provided (provide a new file or display name)' });
+146:   }
+```
+* `Object.keys(updateData).length === 0` catches empty `PUT` requests (neither new file nor valid `display_name`).
+
+```javascript
+148:   try {
+149:     const updated = File.updateByIdAndUser(id, req.user.id, updateData);
+150:     if (!updated) {
+151:       if (req.file) await fs.promises.unlink(req.file.path).catch(() => { });
+152:       return res.status(404).json({ message: 'File not found' });
+153:     }
+154:
+155:     if (req.file && oldAbsolutePath) {
+156:       await fs.promises.unlink(oldAbsolutePath).catch((err) => {
+157:         if (err.code !== 'ENOENT') {
+158:           console.error(`Could not delete old file ${oldAbsolutePath}:`, err.message);
+159:         }
+160:       });
+161:     }
+162:
+163:     res.json(toPublic(updated));
+164:   } catch (err) {
+165:     if (req.file) {
+166:       await fs.promises.unlink(req.file.path).catch(() => { });
+167:     }
+168:     throw err;
+169:   }
+```
+* **`File.updateByIdAndUser(...)` (`line 149`):** Uses SQLite `COALESCE` so omitted fields stay unchanged.
+* **Safe Two-Step Swap:**
+  * Only **after** the DB update succeeds (`lines 155–161`) do we delete `oldAbsolutePath`! Ignoring `ENOENT` (*Error NO ENTry* = file already gone on disk).
+  * If DB update returns null (`line 151`) or throws (`line 166`), we delete the **new** uploaded `req.file.path` so the old DB record & old file remain intact (rollback!).
+
+---
+
+## 9.7 `deleteFile` — `DELETE /api/files/:id` (`lines 174–197`)
+
+```javascript
+174: const deleteFile = async (req, res) => {
+175:   const id = parseId(req.params.id);
+176:   const file = id && File.findByIdAndUser(id, req.user.id);
+177:   if (!file) return res.status(404).json({ message: 'File not found' });
+178:
+179:   const deleted = File.deleteByIdAndUser(id, req.user.id);
+180:   if (!deleted) return res.status(404).json({ message: 'File not found' });
+```
+* Verifies `id` + ownership (`findByIdAndUser`), then deletes the SQLite record **first** (`deleteByIdAndUser`).
+* **Why DB first, Disk second?** If you deleted the disk file first and then the DB delete failed, the user would see a broken record pointing to a missing file (`404` on download). Deleting the DB record first prevents ghost records.
+
+```javascript
+185:   const absolutePath = resolveStoredPath(file.path);
+186:   if (absolutePath) {
+187:     try {
+188:       await fs.promises.unlink(absolutePath);
+189:     } catch (err) {
+190:       if (err.code !== 'ENOENT') {
+191:         console.error(`Could not delete ${absolutePath}:`, err.message);
+192:       }
+193:     }
+194:   }
+195:
+196:   res.json({ message: 'File deleted' });
+197: };
+```
+* Safely resolves `absolutePath` inside `uploads/` and deletes the physical file (`fs.promises.unlink`).
+* Ignores `ENOENT` (if someone manually deleted the file from `uploads/` already) and logs unexpected FS errors without crashing the response since the DB record is already gone.
+
+---
+
+## 9.8 Exports (`line 199`)
+
+```javascript
+module.exports = { uploadFile, listFiles, downloadFile, updateFile, deleteFile };
+```
+* Exports all 5 controller handlers as named properties so [`routes/fileRoutes.js`](file:///C:/Users/ASUS/OneDrive/Desktop/File_Manager/routes/fileRoutes.js#L8-L14) can import and attach each one to its HTTP route (`POST /`, `GET /`, `GET /:id/download`, `PUT /:id`, `DELETE /:id`).
 
 ---
 
